@@ -76,6 +76,83 @@ class WebApiTests(unittest.TestCase):
         self.assertTrue(redeemed["ok"])
         self.assertNotIn(codes["N-002"], json.dumps(redeemed, ensure_ascii=False))
 
+    def test_training_api_enforces_single_use_slip_and_redacts_sponsor_view(self) -> None:
+        for store in ("STORE-甲", "STORE-乙"):
+            self._post("/api/training/stores", {"store_id": store, "name": store})
+        self._post(
+            "/api/training/materials",
+            {"material_id": "MAT-J", "title": "低龄", "age_category": "junior", "on_hand": 3},
+        )
+        self._post(
+            "/api/training/courses",
+            {"course_id": "C1", "age_category": "junior", "store_id": "STORE-甲"},
+        )
+        status, created = self._post(
+            "/api/training/courses/C1/completion",
+            {
+                "settlement_ref": "S1",
+                "counter_receipt_ref": "R1",
+                "teacher_signature_ref": "T1",
+                "stub_id": "STUB-1",
+                "stub_secret": "stub-secret-1",
+                "counter_id": "COUNTER-1",
+            },
+        )
+        self.assertEqual(status, 200)
+        completion_id = created["result"]["completion_id"]
+
+        # Reusing the same slip under a new course number is a 409 conflict.
+        self._post(
+            "/api/training/courses",
+            {"course_id": "C2", "age_category": "junior", "store_id": "STORE-甲"},
+        )
+        import urllib.error
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            self._post(
+                "/api/training/courses/C2/completion",
+                {
+                    "settlement_ref": "S2",
+                    "counter_receipt_ref": "R2",
+                    "teacher_signature_ref": "T2",
+                    "stub_id": "STUB-1",
+                    "stub_secret": "stub-secret-1",
+                    "counter_id": "COUNTER-1",
+                },
+            )
+        self.assertEqual(ctx.exception.code, 409)
+        error_body = json.loads(ctx.exception.read())
+        self.assertEqual(error_body["error"], "stub_already_spent")
+
+        # Per-store draw follows the attributable completion.
+        status, draw = self._post(
+            "/api/training/disburse/per-store",
+            {
+                "store_id": "STORE-甲",
+                "age_category": "junior",
+                "completion_id": completion_id,
+                "signed_by": "甲店",
+            },
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(draw["result"]["released"])
+
+        # The sponsor projection never carries the slip secret or identifiers.
+        status, _, raw = self._get("/api/training/sponsor-view")
+        self.assertEqual(status, 200)
+        body = json.loads(raw)
+        self.assertTrue(body["ok"])
+        serialized = json.dumps(body, ensure_ascii=False)
+        self.assertNotIn("stub-secret-1", serialized)
+        self.assertNotIn("COUNTER-1", serialized)
+        self.assertTrue(body["sponsor_view"]["privacy_check"]["clean"])
+
+        # The broad state endpoint embeds the training domain and stays redacted.
+        status, _, raw = self._get("/api/state")
+        state = json.loads(raw)["state"]
+        self.assertIn("training", state)
+        self.assertNotIn("stub-secret-1", json.dumps(state, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

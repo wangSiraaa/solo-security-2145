@@ -11,6 +11,7 @@ from typing import Any
 
 from .adapter import LocalSealedSourceAdapter, fingerprint_secret
 from .store import Store
+from .training import TrainingService
 
 
 def now_iso() -> str:
@@ -76,6 +77,8 @@ class CouponService:
         self.store = store or Store(db_path)
         self.adapter = adapter or LocalSealedSourceAdapter()
         self.lock = threading.RLock()
+        # Training-camp subsystem shares the same SQLite connection/database.
+        self.training = TrainingService(self.store.conn)
 
     def close(self) -> None:
         self.store.close()
@@ -149,6 +152,16 @@ class CouponService:
         with self.lock:
             tables = [
                 "audit_events",
+                "camp_backorders",
+                "camp_disbursements",
+                "camp_venue_commitments",
+                "camp_stub_nullifiers",
+                "camp_completions",
+                "camp_courses",
+                "camp_stock_lot_items",
+                "camp_stock_lots",
+                "camp_materials",
+                "camp_stores",
                 "replacement_orders",
                 "corrections",
                 "redemptions",
@@ -1829,6 +1842,7 @@ class CouponService:
         audit = all_rows("SELECT * FROM audit_events ORDER BY rowid DESC LIMIT 100")
         return {
             "decision": self.decide_recovery_priority(),
+            "training": self.training.get_training_state(),
             "materials": materials,
             "segments": segments,
             "sources": sources,

@@ -88,3 +88,46 @@ python -m unittest discover -s tests -v
 - 明文暗码只由印制结果/一次性打印清单返回；数据库仅保存 HMAC 暗码指纹。
 - `redemptions.secret_hash` 有唯一约束，因此同一暗码即使贴在两个不同公开票号下，也只能成功兑现一次。
 - SQLite 文件持久化；“重开软件”只会重新读取已提交的兑换和更正记录，不会重置福利状态。
+
+# 儿童训练营：结课证据与下一轮课料核拨
+
+`coupon_demo/training.py` 与 `training_store.py` 在同一个 SQLite 库里实现训练营子系统，与上面的刮刮券表互不影响。跑演练：
+
+```bash
+python run.py training-demo
+python -m unittest tests.test_training -v
+```
+
+## 业务结论：两间店领走一样多的券，赞助商该给哪台下一轮课料？
+
+**领券数量不参与决定。** 赞助商只认“班确实教过”的结课证据，且一次课程的可核责任范围内必须同时绑定三件事实：
+
+1. 真实交割（`settlement_ref`）；
+2. 成功兑现的兑现联（只存 HMAC 指纹，写入 `camp_stub_nullifiers` 全营地唯一约束）；
+3. 当班老师签的完成事实（`teacher_signature_ref`）。
+
+因此“给谁”取决于**证据归属与所选核拨模式**，而不是发了多少券：
+
+- **按店核拨（`per_store`）**：课料只跟着可归属到该店的完成单发。店可单独承诺自己的下一场（须先签同场地承诺），但**不能用未归属的营地合计结果弥补自己的缺证**；旧联合结课（查不到谁实际教）按店申请一律 `attribution_blocked`。
+- **营地共领（`joint_camp`）**：两店共同签的一次受领办全营课料，允许用已证合计条（含无店别的旧联合记录）兑现；但凭条必须查到**两家都已承诺同一共用场地/周次**，下一场走同一套共用教具与签场，单店不能擅自提料。
+
+## 关键不变量
+
+- **兑现联单花**：同一兑现联（或其副本、或换一个可另编的课号重试）在 `camp_stub_nullifiers` 上只能成功一次；成功后再提交返回 `stub_already_spent`，且重启数据库仍然拦截（见 `test_slip_nullifier_survives_restart`）。
+- **换柜/审览不生量**：柜台签名副本与相同兑现联不能多产生一份完成量——结课以兑现联指纹为唯一锚点，与柜台回执份数无关。
+- **旧联合记录不可摊派**：`legacy_joint=True` 的课程 `store_id` 必须为空；试图在开课阶段就填单一店会被拒，营地只登记合计完成。
+- **周五压力例**：仅剩一箱含两类、可按用途分开的公用备品（`camp_stock_lots.separable=1`）。按店模式下两店都不能把它锁走（订单进入 `queued:shared_separable_box_not_lockable_per_store`），有另行签收资格的晚班走 `disburse_evening_qualified` 从常规库存领；共领模式下整箱实交到共用场地（库存位变为 `venue:<场地>`），晚班单店单只能排队在后（`queued:evening_single_store_order_after_joint_receipt`）。
+- **现物欠领**：适龄课料被真实领光时，完成结果仍然成立，`fulfilment_state` 置 `backordered` 并开 `camp_backorders`；补货后 `fill_backorder` 结清，完成记录复位为 `honored`，完成事实从不被撤销。
+- **最小披露**：`sponsor_view()` 只给按适龄类别/店别或营地合计/粗粒度日期桶的聚合数；不含票号、暗码、联指纹、名单、柜台号或个体时刻，并带 `privacy_check.clean` 自检。申领方自己的凭条用 `claimant_receipt()`，同样不含孩子身份与个体时刻。
+
+## 训练营 API（JSON POST，另有只读 GET）
+
+- `POST /api/training/stores`、`POST /api/training/materials`、`POST /api/training/materials/{id}/stock`
+- `POST /api/training/lots`：登记可/不可按用途分开的备品箱。
+- `POST /api/training/courses`：开课；`legacy_joint=true` 时不得带 `store_id`。
+- `POST /api/training/commitments`：店别对共用场地/周次的下一场承诺。
+- `POST /api/training/courses/{id}/completion`：提交三合一结课证据与兑现联；联复用返回 409 `stub_already_spent`。
+- `POST /api/training/disburse/per-store`、`.../evening`、`.../joint`：三种受领通道。
+- `POST /api/training/backorders/{id}/fill`：补货后结清欠领。
+- `GET /api/training/sponsor-view`：赞助商最小披露投影。
+

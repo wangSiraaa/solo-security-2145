@@ -9,6 +9,7 @@ from pathlib import Path
 from .scenario import build_full_correction_demo, happy_path, incident_setup
 from .service import CouponError, CouponService
 from .store import Store
+from . import training_scenario
 
 
 def _print_json(value: object) -> None:
@@ -73,6 +74,30 @@ def run_demo(db_path: str, *, reset: bool = True) -> int:
         service.close()
 
 
+def run_training_demo() -> int:
+    builders = [
+        ("常规两店：两种核拨都能开成承诺训练", training_scenario.build_regular_two_store_case),
+        ("旧联合结课：只认营地合计，按店被拒", training_scenario.build_legacy_joint_case),
+        ("周五压力例：一箱两类备品的两种处理", training_scenario.build_friday_pressure_case),
+        ("副本兑现联/换课号重试：单花不生第二份", training_scenario.build_stub_retry_case),
+        ("课料领光：完成成立但挂欠，补料后结清", training_scenario.build_stockout_backorder_case),
+    ]
+    for title, builder in builders:
+        service = CouponService(":memory:")
+        try:
+            result = builder(service)
+            print("=" * 78)
+            print(title)
+            print("=" * 78)
+            _print_json(result)
+            view = service.training.sponsor_view()
+            assert view["privacy_check"]["clean"], "sponsor view leaked an identifier"
+            print("  sponsor 投影脱敏检查: clean")
+        finally:
+            service.close()
+    return 0
+
+
 def run_serve(db_path: str, host: str, port: int) -> int:
     from .web import create_server
 
@@ -102,6 +127,8 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--db", default="data/demo.db")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+
+    sub.add_parser("training-demo", help="run training-camp evidence/material scenarios")
     return parser
 
 
@@ -109,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "demo":
         return run_demo(args.db, reset=not args.no_reset)
+    if args.command == "training-demo":
+        return run_training_demo()
     if args.command == "serve":
         return run_serve(args.db, args.host, args.port)
 

@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .scenario import build_full_correction_demo, incident_setup
 from .service import CouponError, CouponService
+from .training import TrainingError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -81,9 +82,11 @@ def create_server(service: CouponService, *, host: str, port: int) -> ThreadingH
                     self._send_json(
                         {"ok": True, "continuation": service.can_continue_segment(m.group(1), machine_id)}
                     )
+                elif path == "/api/training/sponsor-view":
+                    self._send_json({"ok": True, "sponsor_view": service.training.sponsor_view()})
                 else:
                     self.send_error(404, "not found")
-            except CouponError as exc:
+            except (CouponError, TrainingError) as exc:
                 self._send_json(
                     {"ok": False, "error": exc.code, "message": exc.message, "details": exc.details},
                     exc.http_status,
@@ -97,7 +100,7 @@ def create_server(service: CouponService, *, host: str, port: int) -> ThreadingH
                 body = self._read_json()
                 result = self._route_post(path, body)
                 self._send_json({"ok": True, "result": result})
-            except CouponError as exc:
+            except (CouponError, TrainingError) as exc:
                 self._send_json(
                     {"ok": False, "error": exc.code, "message": exc.message, "details": exc.details},
                     exc.http_status,
@@ -195,6 +198,87 @@ def create_server(service: CouponService, *, host: str, port: int) -> ThreadingH
                 return s.complete_replacement_order(
                     m.group(1), body["new_stack_id"], body["new_ticket_no"]
                 )
+
+            # ---- training camp: evidence and next-round materials ----
+            t = s.training
+            if path == "/api/training/stores":
+                return t.register_store(
+                    body["store_id"], **_pick(body, ["name"])
+                )
+            if path == "/api/training/materials":
+                return t.register_material(
+                    body["material_id"],
+                    title=body["title"],
+                    age_category=body["age_category"],
+                    **_pick(body, ["on_hand"]),
+                )
+            if m := re.fullmatch(r"/api/training/materials/([^/]+)/stock", path):
+                return t.add_stock(m.group(1), body["quantity"])
+            if path == "/api/training/lots":
+                return t.register_stock_lot(
+                    body["lot_id"],
+                    label=body["label"],
+                    contents=body["contents"],
+                    **_pick(body, ["separable", "location"]),
+                )
+            if path == "/api/training/courses":
+                return t.open_course(
+                    body["course_id"],
+                    age_category=body["age_category"],
+                    **_pick(body, ["store_id", "legacy_joint", "note"]),
+                )
+            if path == "/api/training/commitments":
+                return t.sign_venue_commitment(
+                    body["store_id"],
+                    body["venue_id"],
+                    body["week"],
+                    **_pick(body, ["signed_by", "commitment_id"]),
+                )
+            if m := re.fullmatch(r"/api/training/courses/([^/]+)/completion", path):
+                return t.submit_completion(
+                    m.group(1),
+                    settlement_ref=body["settlement_ref"],
+                    counter_receipt_ref=body["counter_receipt_ref"],
+                    teacher_signature_ref=body["teacher_signature_ref"],
+                    stub_id=body["stub_id"],
+                    stub_secret=body["stub_secret"],
+                    counter_id=body["counter_id"],
+                )
+            if path == "/api/training/disburse/per-store":
+                return t.disburse_per_store(
+                    body["store_id"],
+                    body["age_category"],
+                    completion_id=body["completion_id"],
+                    **_pick(
+                        body,
+                        [
+                            "signed_by",
+                            "venue_id",
+                            "week",
+                            "evening_qualified",
+                            "lot_id",
+                        ],
+                    ),
+                )
+            if path == "/api/training/disburse/evening":
+                return t.disburse_evening_qualified(
+                    body["store_id"],
+                    body["age_category"],
+                    **_pick(body, ["signed_by", "lot_id"]),
+                )
+            if path == "/api/training/disburse/joint":
+                return t.disburse_joint_camp(
+                    venue_id=body["venue_id"],
+                    week=body["week"],
+                    age_requests=body["age_requests"],
+                    **_pick(body, ["signed_by", "lot_id", "evening_qualified"]),
+                )
+            if m := re.fullmatch(r"/api/training/backorders/([^/]+)/fill", path):
+                return t.fill_backorder(
+                    m.group(1), **_pick(body, ["signed_by", "mode"])
+                )
+            if path == "/api/training/sponsor-view":
+                return t.sponsor_view()
 
             raise CouponError(f"unknown API route: {path}")
 
